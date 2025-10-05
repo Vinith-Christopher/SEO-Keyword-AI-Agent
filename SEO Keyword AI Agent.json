@@ -1,0 +1,123 @@
+{
+  "name": "Free Keyword Research Agent - Webhook + CSV/TXT (v2)",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "keywords",
+        "responseMode": "lastNode",
+        "options": {}
+      },
+      "id": "5307bac3-e275-4a35-89d6-8b697163f9dc",
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "5141fe99-03d8-46ed-b2ad-b83f5cb0a503"
+    },
+    {
+      "parameters": {
+        "values": {
+          "string": [
+            {
+              "name": "keyword",
+              "value": "={{$json[\"query\"][\"keyword\"] || $json[\"body\"][\"keyword\"] || $json[\"keyword\"]}}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "f9f0436b-160b-4bea-8780-765c4587a06c",
+      "name": "Set Keyword",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 2,
+      "position": [
+        256,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "url": "=https://suggestqueries.google.com/complete/search?client=firefox&q={{ $json[\"keyword\"] }}",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "file"
+            }
+          }
+        }
+      },
+      "id": "2ba7069f-9181-48cc-9c8d-d609d2a199c2",
+      "name": "HTTP Request - Google Suggest",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        544,
+        0
+      ],
+      "alwaysOutputData": false
+    },
+    {
+      "parameters": {
+        "functionCode": "// // Robustly read Google Suggest response whether it's binary (file) or JSON\n// let raw = null;\n\n// // If HTTP Request returned a binary file property called 'data' (common when responseFormat=file)\n// if (items[0].binary && items[0].binary.data && items[0].binary.data.data) {\n//   raw = Buffer.from(items[0].binary.data.data, 'base64').toString('utf8');\n// } else if (items[0].json && items[0].json.body) {\n//   raw = items[0].json.body;\n// } else if (items[0].json) {\n//   // fallback to stringifying the json object\n//   try {\n//     raw = JSON.stringify(items[0].json);\n//   } catch (e) {\n//     raw = items[0].json;\n//   }\n// }\n\n// let data = null;\n// try {\n//   data = JSON.parse(raw);\n// } catch (err) {\n//   // If parsing fails, try to use items[0].json directly\n//   data = items[0].json || raw;\n// }\n\n// // Extract suggestions in a few possible shapes\n// let suggestions = [];\n// if (Array.isArray(data) && Array.isArray(data[1])) {\n//   suggestions = data[1];\n// } else if (data && Array.isArray(data.suggestions)) {\n//   suggestions = data.suggestions;\n// } else if (items[0].json && Array.isArray(items[0].json[1])) {\n//   suggestions = items[0].json[1];\n// }\n\n// // Normalize, dedupe & trim\n// suggestions = suggestions.map(s => String(s).trim());\n// const top50 = [...new Set(suggestions)].slice(0, 50);\n\n// // Build CSV + TXT as base64 for easy download from UIs\n// const csvContent = 'keyword\\n' + top50.join('\\n');\n// const txtContent = top50.join('\\n');\n\n// const csvBase64 = Buffer.from(csvContent).toString('base64');\n// const txtBase64 = Buffer.from(txtContent).toString('base64');\n\n// return [{\n//   json: {\n//     results: top50,\n//     csv: csvBase64,\n//     txt: txtBase64\n//   }\n// }];\n\n// n8n Function node (async)\n// Reads keyword from incoming item (Set Keyword) and calls Google Suggest multiple times\n// to build up to 50 unique suggestions.\n\nconst keyword =\n  items[0].json.keyword ||\n  (items[0].json.query && items[0].json.query.keyword) ||\n  (items[0].json.body && items[0].json.body.keyword);\n\nif (!keyword) {\n  return [{ json: { results: [], error: 'No keyword provided' } }];\n}\n\nconst baseUrl = 'https://suggestqueries.google.com/complete/search?client=firefox&q=';\nconst all = new Set();\n\nasync function fetchSuggest(q) {\n  try {\n    // Use n8n helper to fetch JSON response\n    const res = await this.helpers.httpRequest({\n      method: 'GET',\n      url: `${baseUrl}${encodeURIComponent(q)}`,\n      json: true,\n      timeout: 15000,\n    });\n    if (Array.isArray(res) && Array.isArray(res[1])) return res[1];\n    if (res && Array.isArray(res.suggestions)) return res.suggestions;\n    return [];\n  } catch (err) {\n    // on error return empty (don't fail whole workflow)\n    return [];\n  }\n}\n\n// 1) Main keyword\nconst main = await fetchSuggest(keyword);\nmain.forEach(s => all.add(String(s).trim()));\n\n// 2) Variations: keyword + ' a' .. 'z'\nconst alphabet = 'abcdefghijklmnopqrstuvwxyz'.split('');\nfor (const letter of alphabet) {\n  if (all.size >= 50) break;\n  const q = `${keyword} ${letter}`;\n  const sub = await fetchSuggest(q);\n  for (const s of sub) {\n    all.add(String(s).trim());\n    if (all.size >= 50) break;\n  }\n  // small pause to be polite & reduce throttling risk\n  await new Promise(r => setTimeout(r, 150));\n}\n\n// 3) Minor extra: numeric suffixes to expand pool if needed\nconst nums = '0123456789'.split('');\nfor (const n of nums) {\n  if (all.size >= 50) break;\n  const sub = await fetchSuggest(`${keyword} ${n}`);\n  for (const s of sub) {\n    all.add(String(s).trim());\n    if (all.size >= 50) break;\n  }\n  await new Promise(r => setTimeout(r, 120));\n}\n\n// Finalize top 50\nconst top50 = Array.from(all).filter(Boolean).slice(0, 50);\n\n// Build CSV / TXT as base64 for Streamlit downloads\nconst csvContent = 'keyword\\n' + top50.join('\\n');\nconst txtContent = top50.join('\\n');\n\nconst csvBase64 = Buffer.from(csvContent).toString('base64');\nconst txtBase64 = Buffer.from(txtContent).toString('base64');\n\nreturn [{\n  json: {\n    results: top50,\n    csv: csvBase64,\n    txt: txtBase64,\n  }\n}];\n"
+      },
+      "id": "8e311eb6-33d8-435b-aa87-f3964ad931f0",
+      "name": "Function - Process Suggestions",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [
+        816,
+        0
+      ]
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "Set Keyword",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Set Keyword": {
+      "main": [
+        [
+          {
+            "node": "HTTP Request - Google Suggest",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP Request - Google Suggest": {
+      "main": [
+        [
+          {
+            "node": "Function - Process Suggestions",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "c2399966-62c7-4cbe-9158-829039f0ac25",
+  "meta": {
+    "instanceId": "5d66c7a7be242bdc34348cbb9367eecbe064769b982f64f1798b34fda10774db"
+  },
+  "id": "zxmviEMP3xTh0vyM",
+  "tags": []
+}
