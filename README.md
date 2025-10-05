@@ -21,5 +21,5 @@ Refer this github repo for entire documentation of n8n - https://github.com/czlo
 
 **For Interface**
 1 -- Install the requirements.txt
-2 -- In terminal run the below code -- **Streamlit run Interface.py**
+2 -- In terminal run the below code -- **streamlit run Interface.py**
 3 -- Interface will open in the browser(You can input a keyword to get the 50 keyword candidates that are sorted by the least competition and most monthly search volume)
